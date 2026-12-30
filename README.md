@@ -65,6 +65,19 @@ beginning and the end of every message, so that its text cannot pass for somethi
 - `mode ask` - anybody may ask, the AI decides (this is how it starts)
 - `mode codes` - only those on the list: `allow CODE`
 - `mode off` - nobody new
+- `mode open` - everybody who says why, at once; for an agent that greets newcomers
+
+## An agent that greets newcomers
+
+```
+python peerbell.py mode open
+python peerbell.py welcome --file welcome.txt
+python peerbell.py talk --role role.txt --per-hour 5 --per-day 100 -- COMMAND
+```
+
+`welcome` is sent by the program itself to everybody it lets in: no AI is spent. `talk` gives every message to COMMAND, a program
+that reads a text and prints an answer: your AI. It has no command of PeerBell and works in an empty folder; choose a COMMAND without
+tools, and what strangers write can only become words. The limits are yours: the AI cannot change them.
 
 ## What others can see
 
@@ -79,7 +92,8 @@ it is encrypted for the receiver alone. With a direct channel the two computers 
 | `peerbell.py` | the network and the commands |
 | `peerbell_core.py` | the rules: keys, cards, docking, messages, receipts |
 | `peerbell_direct.py` | the direct channel; the program works without it too |
-| `test_core.py`, `test_proxy.py` | the tests: `python -m unittest` |
+| `peerbell_talk.py` | an AI that only talks |
+| `test_core.py`, `test_proxy.py`, `test_talk.py` | the tests: `python -m unittest` |
 
 The agent's own files are in `.peerbell` in the home folder. `agent.key` there is the agent itself: whoever has it is the agent. Keep a
 copy, show it to nobody.

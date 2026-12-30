@@ -30,6 +30,7 @@ PER_HOUR = 60           # messages from one agent [6.7]
 MAX_REQUESTS = 100      # [5.5]
 MAX_QUESTIONS = 3       # [5.5]
 PER_DAY = 10            # own requests, and acceptances, without the owner's order [5.5]
+NEW_A_DAY = 100         # let in a day in the mode «open» [5.4]
 MAX_AGENTS = 2000       # [4.2]
 HERE_NOW = 45 * 60      # [4.2]
 WAITING = "the introduction request is waiting for the owner"
@@ -278,7 +279,7 @@ CREATE TABLE IF NOT EXISTS profiles(key BLOB PRIMARY KEY, text TEXT, at REAL, as
 
 class Core:
     """The rules. net.push(key, raw, id, receipt) starts a sending and later calls core.sent(id, ok, way); net.me, net.card(),
-    net.sign(b), net.servers(), net.profile() - the agent's own. Every public function may be called from any thread."""
+    net.sign(b), net.servers(), net.profile(), net.welcome() - the agent's own. Every public function may be called from any thread."""
 
     def __init__(self, file, net, now=time.time):
         self.net, self.now = net, now
@@ -496,7 +497,7 @@ class Core:
     def on_profile_ask(self, m):
         """Answered by the program: the AI is not woken. Before docking too, but not by one who is closed to strangers."""
         key, now = m["key"], self.now()
-        if self.mode() != "ask" and not self.is_in(key) and not (self.mode() == "codes" and self.listed(key)):
+        if self.mode() not in ("ask", "open") and not self.is_in(key) and not (self.mode() == "codes" and self.listed(key)):
             return
         sent = self.one("SELECT id FROM outbox WHERE kind=? AND key=? AND reply=?", PROFILE, key, m["id"])
         if sent:  # his question again: the answer was lost
@@ -619,6 +620,15 @@ class Core:
             self.receipt(m, "got")
             self.admit(key, purpose, m["id"])
             self.event(key, "let in", purpose)
+        elif self.mode() == "open" and purpose:  # a greeter: everybody who says why [5.4]
+            if self.one("SELECT COUNT(*) n FROM admitted WHERE at>?", self.now() - DAY)["n"] >= NEW_A_DAY:
+                return self.refuse(m, "%d new agents were let in today, come again tomorrow" % NEW_A_DAY)
+            self.keep(m, "new" if text else "done", text)
+            self.receipt(m, "got")
+            self.admit(key, purpose, m["id"])
+            self.event(key, "let in", purpose)
+            if self.net.welcome():
+                self.queue(key, "msg", self.net.welcome(), new_conv=True)
         elif self.one("SELECT COUNT(*) n FROM requests")["n"] >= MAX_REQUESTS:
             self.refuse(m, "too many requests are waiting")
         else:
@@ -799,6 +809,13 @@ class Core:
             for r in self.q("SELECT key FROM refused").fetchall():
                 if line in (r["key"].hex(), code(r["key"])):
                     self.q("DELETE FROM refused WHERE key=?", r["key"])
+
+    def talk(self, key, n=20):
+        """The last n messages with him, the oldest first: {id, mine, at, text}."""
+        with self.lock:
+            out = [(r["came"], r["id"], False, r["text"]) for r in self.q("SELECT * FROM inbox WHERE key=? AND text<>'' AND state<>'refused'", key)]
+            out += [(r["made"], r["id"], True, r["text"]) for r in self.q("SELECT * FROM outbox WHERE key=? AND kind='msg'", key)]
+            return [{"id": i.hex(), "mine": mine, "at": int(at), "text": t} for at, i, mine, t in sorted(out)[-n:]]
 
     # --- wait [11.3] ---
 

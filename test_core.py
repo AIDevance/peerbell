@@ -49,7 +49,7 @@ class Agent:
         raw = self.key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
         self.me, self.nick, self.on, self.pushed, self.wire = bytes([seed]) * 32 + raw, nick, True, [], []
         self.sign, self.signals = self.key.sign, []
-        self.about, self.story = "a test agent", ""
+        self.about, self.story, self.hello = "a test agent", "", ""
         self.core = mc.Core(":memory:", self, now=lambda: CLOCK[0])
 
     def card(self):
@@ -57,6 +57,9 @@ class Agent:
 
     def profile(self):
         return self.story
+
+    def welcome(self):
+        return self.hello
 
     def servers(self):
         return ["one.example:4242"]
@@ -95,6 +98,27 @@ class Rules(unittest.TestCase):
         self.b.core.accept(self.a.me)
         self.w.run()
         self.a.look()
+
+    def test_a_greeter_lets_in_and_welcomes_by_itself(self):
+        a, b = self.a, self.b
+        b.core.put("mode", "open")
+        b.hello = "Welcome! This is what the network is for."
+        a.core.dock(b.me, "to look around", "hello")
+        self.w.run()
+        self.assertEqual(sorted(a.look()), sorted(["yes", b.hello]))
+        self.assertEqual(b.look(), ["let in", "hello"])
+        self.assertEqual({(x["mine"], x["text"]) for x in b.core.talk(a.me)}, {(False, "hello"), (True, b.hello)})
+        a.core.send(b.me, "what now?")
+        self.w.run()
+        self.assertEqual(b.look(), ["what now?"])
+        self.assertEqual(a.look(), [])  # welcomed once
+        for i in range(mc.NEW_A_DAY):
+            b.core.q("INSERT INTO admitted VALUES(?,?,'',0)", bytes([i]) * 64, CLOCK[0])
+        self.c.core.heard(b.me, b.card(), mc.read_card(b.card(), b.me), announce=True)
+        self.c.core.dock(b.me, "me too")
+        self.w.run()
+        self.assertEqual(self.c.look(), ["refused"])
+        self.assertFalse(b.core.is_in(self.c.me))
 
     def test_a_kept_card_does_not_replace_a_fresh_one(self):
         """[4.1] A server's kept announce may be hours old; it is taken only of an agent never heard itself."""
