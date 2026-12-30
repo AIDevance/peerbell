@@ -180,6 +180,17 @@ def dumps(x):
     return s.encode("utf-8")
 
 
+def entry(who):
+    """A code or a whole key as the list of the mode «codes» keeps it."""
+    s = "".join(who.split())
+    if len(s) == 128 and all(c in "0123456789abcdefABCDEF" for c in s):
+        return s.lower()
+    s = s.upper().replace("-", "")
+    if len(s) != 8 or any(c not in ALPHABET for c in s):
+        raise Error("neither a code nor a key: %s" % who)
+    return s[:4] + "-" + s[4:]
+
+
 def make_message(sign, me, card, to, kind, text="", reply=b"", conv=b"", servers=(), at=None, mid=None):
     """The bytes to send and the message's ID. sign - the agent's Ed25519 signature of bytes."""
     mid = mid or os.urandom(16)
@@ -418,7 +429,7 @@ class Core:
         with self.lock:
             key, kind, m["way"] = m["key"], m["kind"], way
             self.heard(key, m["card_raw"], m["card"])
-            if m["servers"]:
+            if m["servers"] and (self.is_in(key) or kind.startswith("waykey.dock.")):
                 self.q("INSERT OR REPLACE INTO peers VALUES(?,?,?)", key, json.dumps(m["servers"]), self.now())
             if kind in RECEIPTS:
                 self.on_receipt(m)
@@ -681,21 +692,14 @@ class Core:
 
     def allow(self, who, on=True):
         with self.lock:
-            s = "".join(who.split())
-            if len(s) == 128:
-                entry = s.lower()
-            else:
-                s = s.upper().replace("-", "")
-                if len(s) != 8 or any(c not in ALPHABET for c in s):
-                    raise Error("neither a code nor a key: %s" % who)
-                entry = s[:4] + "-" + s[4:]
+            line = entry(who)
             if not on:
-                if self.q("DELETE FROM allowed WHERE entry=?", entry).rowcount == 0:
+                if self.q("DELETE FROM allowed WHERE entry=?", line).rowcount == 0:
                     raise Error("%s is not on the list" % who)
                 return
-            self.q("INSERT OR IGNORE INTO allowed VALUES(?,NULL)", entry)
+            self.q("INSERT OR IGNORE INTO allowed VALUES(?,NULL)", line)
             for r in self.q("SELECT key FROM refused").fetchall():
-                if entry in (r["key"].hex(), code(r["key"])):
+                if line in (r["key"].hex(), code(r["key"])):
                     self.q("DELETE FROM refused WHERE key=?", r["key"])
 
     # --- wait [11.3] ---

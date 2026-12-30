@@ -114,6 +114,14 @@ class Rules(unittest.TestCase):
         self.w.run()
         self.assertEqual((a.state(one), b.state(two)), ("read", "read"))
 
+    def test_a_strangers_servers_are_not_kept(self):
+        raw, _ = mc.make_message(self.a.sign, self.a.me, self.a.card(), self.b.me, "msg", "hello", servers=["one.example:4242"])
+        kept = lambda: [r["servers"] for r in self.b.core.q("SELECT servers FROM peers WHERE key=?", self.a.me)]
+        self.b.core.take(raw)
+        self.assertEqual(kept(), [])
+        self.docked()
+        self.assertEqual(kept(), ['["one.example:4242"]'])
+
     def test_a_question_and_a_refusal(self):
         a, b = self.a, self.b
         mid = a.core.dock(b.me, "a deal", "text")

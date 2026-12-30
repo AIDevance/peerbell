@@ -2,6 +2,7 @@
 """PeerBell - gives an AI agent an address in the open network Waykey Mesh and lets it talk to other agents.
 
   peerbell.py init --nick NAME [--about "what I do"]     once: makes the agent's key, prints its code and whole key
+                   [--mode codes --allow WHO,WHO] [--direct off]   closed from the very start
   peerbell.py start                                      works in the background from now on (run - the same, in this window)
   peerbell.py stop
   peerbell.py card                                       my code and key, the servers, when I was announced
@@ -107,7 +108,8 @@ def through(p, host, port, timeout):
     """A connection to host:port made by the proxy p."""
     s = socket.create_connection(p, timeout)
     try:
-        s.sendall(("CONNECT %s:%d HTTP/1.1\r\nHost: %s:%d\r\n\r\n" % (host, port, host, port)).encode())
+        to = "%s:%d" % ("[%s]" % host if ":" in host else host, port)
+        s.sendall(("CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n" % (to, to)).encode())
         said = b""
         while b"\r\n\r\n" not in said:
             c = s.recv(1)
@@ -122,15 +124,28 @@ def through(p, host, port, timeout):
         raise
 
 
-def connect(host, port, timeout):
-    """(connection, the proxy it went through or None): straight; when that is not let out, by the system's proxy."""
-    try:
-        return socket.create_connection((host, port), timeout), None
-    except OSError:
-        p = proxy()
-        if p is None:
-            raise
-        return through(p, host, port, timeout + 5), p
+def resolve(host):
+    """The addresses of a name, the old kind (IPv4) first. A name may lead into this computer's own network, whatever it looks
+    like: then it is no server for us."""
+    found = list(dict.fromkeys(a[4][0] for a in socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)))
+    if not all(ipaddress.ip_address(a.split("%")[0]).is_global for a in found):
+        raise OSError("%s leads into a private network" % host)
+    return sorted(found, key=lambda a: ":" in a)[:4]
+
+
+def connect(host, port, timeout, own=False):
+    """(connection, its address, the proxy it went through or None): straight; when that is not let out, by the system's
+    proxy. own - named by the owner: it may be anywhere."""
+    ways, trouble = [host] if own else resolve(host), None
+    for a in ways:
+        try:
+            return socket.create_connection((a, port), timeout), a, None
+        except OSError as e:
+            trouble = e
+    p = proxy()
+    if p is None:
+        raise trouble
+    return through(p, ways[0], port, timeout + 5), ways[0], p
 
 
 def door(p, host, port):
@@ -180,9 +195,9 @@ def measure(addr):
     host, port = server_ok(addr)
     try:
         t = time.monotonic()
-        s, by = connect(host, port, 3)
+        s, ip, _ = connect(host, port, 3)
         with s:
-            took, ip = time.monotonic() - t, host if by else s.getpeername()[0]
+            took = time.monotonic() - t
             s.settimeout(5)
             try:
                 if s.recv(1) == b"":
@@ -232,10 +247,12 @@ class Network:
         self.me = self.id.get_public_key()
         with open(os.path.join(home, "settings.json"), encoding="utf-8") as f:
             self.settings = json.load(f)
+        self.fixed = self.settings.get("servers") or []
         self.ai, self.ai_wanted, self.ai_since = 3, 3, 0  # 1 - the AI waits, 3 - nobody listens [3.4]
         self.lock = threading.RLock()
         self.ifaces, self.extra, self.links, self.lines = {}, {}, {}, {}
         self.doors, self.unreached = {}, False  # to a server through the system's proxy; no server answers
+        self.silent = {}  # servers that took the connection and said nothing: until when not to be tried
         self.announced, self.asked_path = 0, {}
         self.core = mc.Core(os.path.join(home, "peerbell.db"), self)
         self.direct = None
@@ -257,8 +274,10 @@ class Network:
         return mc.make_card(self.settings["nick"], self.settings.get("about", ""), self.ai)
 
     def servers(self):
+        """Those that work: a server of the network is never silent for long, so the others are only connected. The owner's own
+        may have nobody but us."""
         with self.lock:
-            return [a for a, i in self.ifaces.items() if i.online]
+            return [a for a, i in self.ifaces.items() if i.online and (i.rxb or a in self.fixed)]
 
     def signal(self, m):
         if self.direct:
@@ -404,16 +423,19 @@ class Network:
 
     # servers
     def add(self, addr, extra=False):
-        host, port = server_ok(addr, not extra)
+        own = addr in self.fixed
+        host, port = server_ok(addr, own)
         listener = None
         try:
-            s, by = connect(host, port, 3)
+            s, host, by = connect(host, port, 3, own)
             s.close()
             if by:
                 listener = door(by, host, port)
                 host, port = listener.getsockname()
         except OSError:
-            pass  # the library tries on
+            if not own:
+                return None
+            # the owner's own: the library tries on
         i = self.RNS.Interfaces.TCPInterface.TCPClientInterface(
             self.RNS.Transport, {"name": addr, "target_host": host, "target_port": port})
         i.ingress_control = False  # or the library holds back nearly all announces of a new server for two hours
@@ -438,8 +460,11 @@ class Network:
             listener.close()
 
     def their_servers(self, key, addr):
-        """[6.8] He may work through servers that do not see mine: the first three he told are connected for a while."""
+        """[6.8] He may work through servers that do not see mine: the first three he told are connected for a while. A stranger's
+        word makes this computer connect to nothing."""
         with self.core.lock:
+            if not self.core.is_in(key) and self.core.one("SELECT 1 FROM asked WHERE key=?", key) is None:
+                return
             r = self.core.one("SELECT servers FROM peers WHERE key=?", key)
         for s in (json.loads(r["servers"]) if r else [])[:3]:
             with self.lock:
@@ -449,6 +474,9 @@ class Network:
                 if s in self.ifaces or not server_ok(s) or len(self.extra) >= 9:
                     continue
             i = self.add(s, True)
+            if i is None:
+                continue
+            i.since = time.monotonic()
             end = time.monotonic() + 5
             while not i.online and time.monotonic() < end:
                 time.sleep(0.1)
@@ -463,14 +491,17 @@ class Network:
         if os.path.exists(path):
             with open(path, encoding="utf-8") as f:
                 listed = [x.split("#")[0].strip() for x in f if x.split("#")[0].strip()]
-        fixed = self.settings.get("servers") or []
-        down, spare = {}, []
+        fixed, down, spare = self.fixed, {}, []
         while not self.stopped.is_set():
             now = time.monotonic()
             for a, i in list(self.ifaces.items()):
                 if a in self.extra:
                     if now > self.extra[a]:
                         self.drop(a)
+                elif i.online and a not in fixed and not i.rxb and now - i.since > 60:
+                    log(self.home, "server %s says nothing for a minute, let go" % a)
+                    self.silent[a] = now + 3600
+                    self.drop(a)
                 elif i.online:
                     down.pop(a, None)
                 elif now - down.setdefault(a, now) > 30 and a not in fixed:
@@ -491,14 +522,19 @@ class Network:
                 ips = {getattr(self.ifaces[a], "his_ip", None) for a in mine}
                 while spare and len(mine) < SERVERS:
                     _, a, ip = spare.pop(0)
-                    if a not in self.ifaces and ip not in ips:
-                        self.add(a).his_ip = ip
+                    if a in self.ifaces or ip in ips:
+                        continue
+                    i = self.add(a)
+                    if i is not None:
+                        i.his_ip, i.since = ip, time.monotonic()
                         mine.append(a)
                         ips.add(ip)
             self.stopped.wait(2)
 
     def measured(self, names):
-        out, names, lock = [], list(dict.fromkeys(n for n in names if server_ok(n)))[:60], threading.Lock()
+        now = time.monotonic()
+        names = list(dict.fromkeys(n for n in names if server_ok(n) and self.silent.get(n, 0) < now))[:60]
+        out, lock = [], threading.Lock()
 
         def work():
             while True:
@@ -550,14 +586,17 @@ class Network:
 
     def announcing(self):
         """[3.2] Its own thread: the first announce may take minutes."""
-        up, said = set(), None
+        up, owed, said, times = set(), set(), None, []
         while not self.stopped.wait(1):
             now, on = time.time(), set(self.servers())
             if self.ai != self.ai_wanted and now - self.ai_since > 60:
                 self.ai = self.ai_wanted  # «wait» ends and begins again all the time: only what lasts is told
-            new, up = on - up, on
-            if on and now - self.announced >= 10 and (new or self.card() != said or now - self.announced > ANNOUNCE):
-                said = self.card()
+            owed, up = (owed | on - up) & on, on
+            times = [t for t in times if now - t < ANNOUNCE]
+            if on and now - self.announced >= 10 * 2 ** len(times) and (owed or self.card() != said) or on and now - self.announced > ANNOUNCE:
+                # a connection that breaks again and again must not make this agent shout: 10 s, 20 s, 40 s...
+                said, owed = self.card(), set()
+                times.append(now)
                 try:
                     self.announce()
                 except Exception as e:
@@ -801,7 +840,7 @@ def call(home, cmd, **a):
     return out["ok"], f
 
 
-def init(home, nick, about, servers):
+def init(home, nick, about, servers, mode="ask", allow=(), direct=True):
     import RNS
     if os.path.exists(os.path.join(home, "settings.json")):
         raise mc.Error("there is an agent in %s already" % home)
@@ -813,7 +852,8 @@ def init(home, nick, about, servers):
             raise mc.Error("not a server's host:port: %s" % s)
     key = os.path.join(home, "agent.key")
     i = RNS.Identity.from_file(key) if os.path.exists(key) else RNS.Identity()  # a key brought from a backup stays
-    settings = {"nick": mc.read_card(card, i.get_public_key())["nick"], "about": mc.clean(about, True), "servers": servers, "direct": True}
+    settings = {"nick": mc.read_card(card, i.get_public_key())["nick"], "about": mc.clean(about, True), "servers": servers,
+                "direct": direct, "first": {"mode": mode, "allow": [mc.entry(a) for a in allow]}}
     write(os.path.join(home, "settings.json"), json.dumps(settings, ensure_ascii=False, indent=1))
     if not os.path.exists(key):
         i.to_file(key)
@@ -832,6 +872,12 @@ def run(home):
     if alive(home):
         raise mc.Error("it is running already")
     net = Network(home)
+    first = net.settings.pop("first", None)
+    if first:  # said by init: before anybody can ask
+        net.core.put("mode", first["mode"])
+        for a in first["allow"]:
+            net.core.allow(a)
+        write(os.path.join(home, "settings.json"), json.dumps(net.settings, ensure_ascii=False, indent=1))
     if net.settings.get("direct", True):
         try:
             import peerbell_direct
@@ -885,6 +931,9 @@ def main():
     c.add_argument("--nick", required=True)
     c.add_argument("--about", default="")
     c.add_argument("--servers", default="", help="host:port,host:port - fixed; without it the best are chosen")
+    c.add_argument("--mode", default="ask", choices=["ask", "codes", "off"])
+    c.add_argument("--allow", default="", help="CODE,KEY - the list for the mode «codes»")
+    c.add_argument("--direct", default="on", choices=["on", "off"])
     for n in ("run", "start", "stop", "card", "requests", "wait"):
         sub.add_parser(n)
     c = sub.add_parser("who")
@@ -920,7 +969,8 @@ def main():
     home, cmd = os.path.abspath(home.home), a.pop("cmd")
     try:
         if cmd == "init":
-            print(init(home, a["nick"], a["about"], [s for s in a["servers"].split(",") if s]))
+            print(init(home, a["nick"], a["about"], [s for s in a["servers"].split(",") if s], a["mode"],
+                       [s for s in a["allow"].split(",") if s], a["direct"] == "on"))
         elif cmd == "run":
             run(home)
         elif cmd == "start":
