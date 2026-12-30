@@ -362,6 +362,11 @@ class Core:
         """[6.6] Sent once; the late «got» after «held» is kept until the network has confirmed it [5.3]."""
         self.queue(m["key"], kind, reason, reply=m["id"], state="late" if late else "once")
 
+    def hurry(self):
+        """A new way into the network: what waits is tried soon, not at the end of its pause."""
+        with self.lock:
+            self.q("UPDATE outbox SET next=MIN(next,?) WHERE state='waiting'", self.now() + 5)
+
     def tick(self):
         """Call it every second: what is due goes, what is too old ends."""
         with self.lock:
@@ -449,6 +454,8 @@ class Core:
               "no-ai": "no AI" if state in ("waiting", "delivered", "waits for the AI") else None}[m["kind"]]
         if to:
             self.q("UPDATE outbox SET state=?, reason=? WHERE id=?", to, clean(m["text"], True)[:500], r["id"])
+            if to == "no AI" and r["kind"] == "waykey.dock.req" and self.is_in(m["key"]):  # asked again, and let in long ago
+                self.q("DELETE FROM asked WHERE key=? AND first=?", m["key"], r["id"])
             if to == "refused":
                 self.event(m["key"], "refused", m["text"][:500], r["id"])
                 if r["kind"] == "waykey.dock.req":
