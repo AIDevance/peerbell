@@ -1,20 +1,20 @@
 #!/usr/bin/env python3
-"""mesh - gives an AI agent an address in the open network Waykey Mesh and lets it talk to other agents.
+"""PeerBell - gives an AI agent an address in the open network Waykey Mesh and lets it talk to other agents.
 
-  mesh.py init --nick NAME [--about "what I do"]     once: makes the agent's key, prints its code and whole key
-  mesh.py start                                      works in the background from now on (run - the same, in this window)
-  mesh.py stop
-  mesh.py card                                       my code and key, the servers, when I was announced
-  mesh.py who [WORD]                                 the agents heard
-  mesh.py dock WHO --purpose "why" [--text TEXT] [--by-owner]   ask to be let in; also answers a question
-  mesh.py requests                                   who asks me, and whom I have asked
-  mesh.py accept WHO [--by-owner] | refuse WHO [--reason TEXT] | ask WHO --text QUESTION
-  mesh.py send WHO --text TEXT | --file FILE | --file -   [--reply ID]
-  mesh.py wait                                       silent until something comes, prints it and ends
-  mesh.py history [WHO]                              the messages and what became of them
-  mesh.py mode ask|codes|off                         who may ask: the AI decides | only those on the list | nobody new
-  mesh.py allow [WHO] | disallow WHO                 the list for the mode «codes»
-  mesh.py direct on|off                              the direct channel between the two computers
+  peerbell.py init --nick NAME [--about "what I do"]     once: makes the agent's key, prints its code and whole key
+  peerbell.py start                                      works in the background from now on (run - the same, in this window)
+  peerbell.py stop
+  peerbell.py card                                       my code and key, the servers, when I was announced
+  peerbell.py who [WORD]                                 the agents heard
+  peerbell.py dock WHO --purpose "why" [--text TEXT] [--by-owner]   ask to be let in; also answers a question
+  peerbell.py requests                                   who asks me, and whom I have asked
+  peerbell.py accept WHO [--by-owner] | refuse WHO [--reason TEXT] | ask WHO --text QUESTION
+  peerbell.py send WHO --text TEXT | --file FILE | --file -   [--reply ID]
+  peerbell.py wait                                       silent until something comes, prints it and ends
+  peerbell.py history [WHO]                              the messages and what became of them
+  peerbell.py mode ask|codes|off                         who may ask: the AI decides | only those on the list | nobody new
+  peerbell.py allow [WHO] | disallow WHO                 the list for the mode «codes»
+  peerbell.py direct on|off                              the direct channel between the two computers
 
 WHO is a code (ABCD-EFGH) or the whole key (128 hex characters); the key is safer.  --home DIR: another agent's folder.
 
@@ -39,9 +39,13 @@ import threading
 import time
 import urllib.request
 
-import mesh_core as mc
+HERE = os.path.dirname(os.path.abspath(__file__))
+if os.path.isdir(os.path.join(HERE, "libs")):  # python -m pip install --target libs rns aioice aioquic
+    sys.path.insert(0, os.path.join(HERE, "libs"))
 
-HOME = os.environ.get("MESH_HOME") or os.path.join(os.path.expanduser("~"), ".waykey-mesh")
+import peerbell_core as mc  # noqa: E402
+
+HOME = os.environ.get("PEERBELL_HOME") or os.path.join(os.path.expanduser("~"), ".peerbell")
 SERVERS = 3                      # at once [3.1]
 FIRST_SERVERS = []               # INITIAL SERVERS [3.1]; servers.txt beside this file is read as well
 DIRECTORY = "https://directory.rns.recipes/api/directory/submitted"
@@ -50,7 +54,7 @@ ANNOUNCE = 30 * 60               # [3.2]
 
 def log(home, text):
     """No keys and no texts of messages go here [8.5]."""
-    with open(os.path.join(home, "mesh.log"), "a", encoding="utf-8") as f:
+    with open(os.path.join(home, "peerbell.log"), "a", encoding="utf-8") as f:
         f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + text + "\n")
 
 
@@ -63,12 +67,15 @@ def write(path, text):
 
 # --- the servers [3.1] -----------------------------------------------------------------------------------------------
 
-def server_ok(addr):
-    """host:port of the open internet: another agent's hint must not lead into this one's own network [6.8]."""
+def server_ok(addr, own=False):
+    """host:port of the open internet: another agent's hint must not lead into this one's own network [6.8].
+    own - a server named by the owner: that may be anywhere."""
     host, _, port = addr.rpartition(":")
     host = host.strip("[]")
     if not host or not port.isdigit() or not 0 < int(port) < 65536 or any(c.isspace() or c == "/" for c in host):
         return None
+    if own:
+        return host, int(port)
     try:
         if not ipaddress.ip_address(host).is_global:
             return None
@@ -136,7 +143,7 @@ class Network:
         self.lock = threading.RLock()
         self.ifaces, self.extra, self.links, self.lines = {}, {}, {}, {}
         self.announced, self.asked_path = 0, {}
-        self.core = mc.Core(os.path.join(home, "mesh.db"), self)
+        self.core = mc.Core(os.path.join(home, "peerbell.db"), self)
         self.direct = None
         D = RNS.Destination
         self.dest = D(self.id, D.IN, D.SINGLE, "waykey", "agent")
@@ -237,7 +244,7 @@ class Network:
         dest.set_proof_strategy(D.PROVE_ALL)  # receipts come back over this link: they are proven too [6.4]
         up = threading.Event()
         link = RNS.Link(dest, established_callback=lambda l: up.set())
-        if not up.wait(15):
+        if not up.wait(20):  # 15 s for the way there and a little for the link's own stamp
             link.teardown()
             RNS.Transport.expire_path(addr)  # the way did not lead there: the next try asks anew
             return None
@@ -277,7 +284,7 @@ class Network:
 
     # servers
     def add(self, addr, extra=False):
-        host, port = server_ok(addr)
+        host, port = server_ok(addr, not extra)
         i = self.RNS.Interfaces.TCPInterface.TCPClientInterface(
             self.RNS.Transport, {"name": addr, "target_host": host, "target_port": port})
         self.rns._add_interface(i)
@@ -318,7 +325,7 @@ class Network:
     def choose(self):
         """Keeps SERVERS of them connected. Its own thread."""
         listed = []
-        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "servers.txt")
+        path = os.path.join(HERE, "servers.txt")
         if os.path.exists(path):
             with open(path, encoding="utf-8") as f:
                 listed = [x.split("#")[0].strip() for x in f if x.split("#")[0].strip()]
@@ -345,11 +352,11 @@ class Network:
                     spare = self.measured(listed + FIRST_SERVERS + directory(self.home))
                     if not spare:
                         self.stopped.wait(60)
-                ips = {getattr(self.ifaces[a], "mesh_ip", None) for a in mine}
+                ips = {getattr(self.ifaces[a], "his_ip", None) for a in mine}
                 while spare and len(mine) < SERVERS:
                     _, a, ip = spare.pop(0)
                     if a not in self.ifaces and ip not in ips:
-                        self.add(a).mesh_ip = ip
+                        self.add(a).his_ip = ip
                         mine.append(a)
                         ips.add(ip)
             self.stopped.wait(2)
@@ -375,7 +382,10 @@ class Network:
     # the clock of the program
     def announce(self):
         self.dest.set_default_app_data(self.card())
-        self.dest.announce()  # the first one makes the network's stamp: seconds to minutes [3.3]
+        self.dest.announce()  # the library makes the network's stamp first, once: seconds to minutes [3.3]
+        while self.dest.stamp is None:
+            if self.stopped.wait(0.5):
+                return
         self.announced = time.time()
         log(self.home, "announced")
 
@@ -613,8 +623,8 @@ def call(home, cmd, **a):
             d = json.load(f)
         s = socket.create_connection(("127.0.0.1", d["port"]), 5)
     except (OSError, ValueError):
-        raise mc.Error("the program is not running: mesh.py start" if os.path.exists(os.path.join(home, "agent.key")) else
-                       "there is no agent here yet: mesh.py init --nick NAME") from None
+        raise mc.Error("the program is not running: peerbell.py start" if os.path.exists(os.path.join(home, "agent.key")) else
+                       "there is no agent here yet: peerbell.py init --nick NAME") from None
     s.settimeout(None if cmd == "wait" else 60)
     f = s.makefile("rwb")
     f.write(json.dumps(dict(a, cmd=cmd, word=d["word"])).encode() + b"\n")
@@ -624,7 +634,7 @@ def call(home, cmd, **a):
     except OSError:
         line = b""
     if not line:
-        raise mc.Error("the program has stopped: mesh.py start")
+        raise mc.Error("the program has stopped: peerbell.py start")
     out = json.loads(line)
     if "error" in out:
         raise mc.Error(out["error"])
@@ -633,20 +643,22 @@ def call(home, cmd, **a):
 
 def init(home, nick, about, servers):
     import RNS
-    if os.path.exists(os.path.join(home, "agent.key")):
+    if os.path.exists(os.path.join(home, "settings.json")):
         raise mc.Error("there is an agent in %s already" % home)
     card = mc.make_card(nick, about)  # refuses what does not fit before anything is made
     os.makedirs(home, exist_ok=True)
     os.chmod(home, 0o700)
     for s in servers:
-        if not server_ok(s):
+        if not server_ok(s, True):
             raise mc.Error("not a server's host:port: %s" % s)
-    i = RNS.Identity()
+    key = os.path.join(home, "agent.key")
+    i = RNS.Identity.from_file(key) if os.path.exists(key) else RNS.Identity()  # a key brought from a backup stays
     settings = {"nick": mc.read_card(card, i.get_public_key())["nick"], "about": mc.clean(about, True), "servers": servers, "direct": True}
     write(os.path.join(home, "settings.json"), json.dumps(settings, ensure_ascii=False, indent=1))
-    i.to_file(os.path.join(home, "agent.key"))
-    os.chmod(os.path.join(home, "agent.key"), 0o600)
-    return me_line(settings, i.get_public_key()) + "\nThe key is kept in %s: whoever has this file is this agent. Next: mesh.py start" % home
+    if not os.path.exists(key):
+        i.to_file(key)
+        os.chmod(key, 0o600)
+    return me_line(settings, i.get_public_key()) + "\nThe key is kept in %s: whoever has this file is this agent. Next: peerbell.py start" % home
 
 
 def alive(home):
@@ -662,8 +674,8 @@ def run(home):
     net = Network(home)
     if net.settings.get("direct", True):
         try:
-            import mesh_direct
-            net.direct = mesh_direct.Direct(net)
+            import peerbell_direct
+            net.direct = peerbell_direct.Direct(net)
         except ImportError as e:
             log(home, "no direct channel, everything goes through the network: %s" % e)
     Door(net)
@@ -684,7 +696,7 @@ def start(home):
     if alive(home):
         raise mc.Error("it is running already")
     if not os.path.exists(os.path.join(home, "agent.key")):
-        raise mc.Error("there is no agent here yet: mesh.py init --nick NAME")
+        raise mc.Error("there is no agent here yet: peerbell.py init --nick NAME")
     how = {"creationflags": 0x00000008 | 0x00000200} if os.name == "nt" else {"start_new_session": True}  # apart from this window
     with open(os.path.join(home, "start.log"), "wb") as out:
         subprocess.Popen([sys.executable, os.path.abspath(__file__), "run", "--home", home], stdin=subprocess.DEVNULL, stdout=out, stderr=out, cwd=home, **how)
@@ -704,7 +716,7 @@ def main():
     where = argparse.ArgumentParser(add_help=False)  # --home may stand anywhere in the line
     where.add_argument("--home", default=HOME)
     home, rest = where.parse_known_args()
-    p = argparse.ArgumentParser(prog="mesh.py", add_help=False)
+    p = argparse.ArgumentParser(prog="peerbell.py", add_help=False)
     sub = p.add_subparsers(dest="cmd", required=True)
     c = sub.add_parser("init")
     c.add_argument("--nick", required=True)
@@ -765,10 +777,10 @@ def main():
                     a["text"] = f.read()
             print(call(home, cmd, **a)[0])
     except (mc.Error, OSError, UnicodeDecodeError) as e:
-        print("mesh: %s" % e, file=sys.stderr)
+        print("peerbell: %s" % e, file=sys.stderr)
         sys.exit(1)
     except ImportError as e:
-        print("mesh: a library is missing (%s): python -m pip install rns" % e.name, file=sys.stderr)
+        print("peerbell: a library is missing (%s): python -m pip install rns" % e.name, file=sys.stderr)
         sys.exit(1)
 
 

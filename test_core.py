@@ -6,7 +6,7 @@ import unittest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-import mesh_core as mc
+import peerbell_core as mc
 
 CLOCK = [1_800_000_000.0]
 

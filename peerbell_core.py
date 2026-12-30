@@ -1,4 +1,4 @@
-"""mesh_core - the rules of the protocol without the network: keys and codes, the card, the signed message, docking,
+"""peerbell_core - the rules of the protocol without the network: keys and codes, the card, the signed message, docking,
 receipts, the outbox. The numbers in brackets are the sections of PROTOCOL.md.
 
 Nothing here opens a connection. The network is given as an object with two functions (see Core), so the rules can be
