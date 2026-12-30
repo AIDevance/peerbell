@@ -35,6 +35,11 @@ HERE_NOW = 45 * 60      # [4.2]
 WAITING = "the introduction request is waiting for the owner"
 IN_TIME = ("no purpose in time", "no decision in time")
 RECEIPTS = ("got", "read", "held", "refused", "wait-ai", "no-ai")
+MAX_PROFILE = 4000      # bytes [4.4]
+PROFILE_ASK, PROFILE = "waykey.profile.ask", "waykey.profile"
+PROFILE_WAIT = 10 * 60  # an answer is waited for so long; as often one agent is asked [4.4]
+PROFILE_EACH, PROFILE_ALL = 5, 60  # answers an hour: to one agent, to all [4.4]
+PARTS = ("offers", "wants", "talks")  # of the «about» line [3.4]
 
 
 class Error(Exception):
@@ -153,6 +158,17 @@ def read_card(card, pub):
     return c
 
 
+def parts(about):
+    """[3.4] What the line says it offers, wants and would talk of; {} - a line of free words."""
+    out = {}
+    for p in about.split(";"):
+        w, colon, t = p.partition(":")
+        w = w.strip().lower().rstrip("s") + "s"
+        if colon and w in PARTS and t.strip():
+            out[w] = (out[w] + ", " if w in out else "") + t.strip()
+    return out
+
+
 def knows_docking(c):
     """[3.4] An agent of a version below 0.2.0 is written to with an ordinary msg."""
     p = c["ver"].split(".")
@@ -256,12 +272,13 @@ CREATE TABLE IF NOT EXISTS outbox(id BLOB PRIMARY KEY, key BLOB, kind TEXT, made
   raw BLOB, state TEXT, reason TEXT, tries INT, last REAL, next REAL, net INT, way TEXT);
 CREATE TABLE IF NOT EXISTS events(n INTEGER PRIMARY KEY, at REAL, key BLOB, what TEXT, text TEXT, ref BLOB);
 CREATE TABLE IF NOT EXISTS peers(key BLOB PRIMARY KEY, servers TEXT, at REAL);
+CREATE TABLE IF NOT EXISTS profiles(key BLOB PRIMARY KEY, text TEXT, at REAL, ask BLOB, asked REAL, tell INT);
 """
 
 
 class Core:
     """The rules. net.push(key, raw, id, receipt) starts a sending and later calls core.sent(id, ok, way); net.me, net.card(),
-    net.sign(b), net.servers() - the agent's own. Every public function may be called from any thread."""
+    net.sign(b), net.servers(), net.profile() - the agent's own. Every public function may be called from any thread."""
 
     def __init__(self, file, net, now=time.time):
         self.net, self.now = net, now
@@ -318,7 +335,9 @@ class Core:
                 self.q("INSERT INTO agents VALUES(?,?,?,?,?,?,?)", key, card_raw, now if live else 0, now, hops,
                        card["ai"] if live else 0, now)
             elif announce or live:
-                if announce:  # a message repeated may bring an old card: only an announce changes it [6.4]
+                # a message repeated may bring an old card: only an announce changes it [6.4]; a server's kept announce may
+                # be hours old: it changes nothing of an agent that was heard itself [4.1]
+                if announce and (live or not r["heard"]):
                     self.q("UPDATE agents SET card=?, hops=? WHERE key=?", card_raw, hops, key)
                     if live:
                         self.q("UPDATE agents SET ai=?, ai_at=? WHERE key=?", card["ai"], now, key)
@@ -326,6 +345,27 @@ class Core:
                     self.q("UPDATE agents SET heard=? WHERE key=?", now, key)
             if live:  # what waits for him goes at once, but not sooner than 30 s after the last try [6.7]
                 self.q("UPDATE outbox SET next=MAX(?, last+30), tries=0 WHERE key=? AND state='waiting' AND next>?", now, key, now)
+
+    def agents(self, word="", part="", now_only=False, limit=50):
+        """[4.3] Those heard, the last heard first: word - in the name, the code, the kind or «about»; part - only in what the
+        line offers, wants or would talk of."""
+        with self.lock:
+            out, now, w = [], self.now(), word.lower()
+            for r in self.q("SELECT * FROM agents ORDER BY heard DESC").fetchall():
+                c, k = self.card_of(r["key"]), code(r["key"])
+                here = now - r["heard"] < HERE_NOW
+                if c is None or now_only and not here:
+                    continue
+                said = parts(c["about"])
+                if part and part not in said or w and not any(
+                        w in x.lower() for x in ([said[part]] if part else [c["nick"], k, c["kind"], c["about"]])):
+                    continue
+                out.append(dict(said, code=k, key=r["key"].hex(), nick=c["nick"], kind=c["kind"], version=c["ver"], about=c["about"], here=here,
+                                heard=int(r["heard"]) or None, let_in=self.is_in(r["key"]),
+                                ai={1: "listens", 2: "will be woken", 3: "nobody listens"}.get(r["ai"]) if now - r["ai_at"] < HERE_NOW else None))
+                if len(out) == limit:
+                    break
+            return out
 
     def card_of(self, key):
         r = self.one("SELECT card FROM agents WHERE key=?", key)
@@ -382,6 +422,7 @@ class Core:
         """Call it every second: what is due goes, what is too old ends."""
         with self.lock:
             now = self.now()
+            self.q("UPDATE outbox SET state='gone' WHERE kind=? AND state='waiting' AND made<?", PROFILE_ASK, now - PROFILE_WAIT)
             for r in self.q("SELECT * FROM outbox WHERE state IN ('waiting','once','late') AND next<=? ORDER BY made", now).fetchall():
                 step = REPEAT[min(r["tries"], len(REPEAT) - 1)]
                 self.q("UPDATE outbox SET tries=tries+1, last=?, next=? WHERE id=?", now, now + step, r["id"])
@@ -403,6 +444,8 @@ class Core:
             self.q("DELETE FROM refused WHERE at<?", now - REFUSED_FOR)
             self.q("DELETE FROM agents WHERE MAX(heard,first)<? AND key NOT IN (SELECT key FROM admitted)", now - 30 * DAY)
             self.q("DELETE FROM outbox WHERE state IN ('gone','late') AND made<?", now - KEEP)
+            self.q("DELETE FROM outbox WHERE kind IN (?,?) AND state='gone' AND made<?", PROFILE_ASK, PROFILE, now - HOUR)
+            self.q("DELETE FROM profiles WHERE MAX(at,asked)<?", now - 30 * DAY)
             self.q("DELETE FROM peers WHERE at<?", now - KEEP)
 
     def sent(self, mid, ok, way=""):
@@ -442,7 +485,62 @@ class Core:
                 self.receipt(m, "read")
             elif kind.startswith("waykey.direct-") and self.is_in(key):
                 self.net.signal(m)
+            elif kind == PROFILE_ASK:
+                self.on_profile_ask(m)
+            elif kind == PROFILE:
+                self.on_profile(m)
             return key
+
+    # --- the profile [4.4] ---
+
+    def on_profile_ask(self, m):
+        """Answered by the program: the AI is not woken. Before docking too, but not by one who is closed to strangers."""
+        key, now = m["key"], self.now()
+        if self.mode() != "ask" and not self.is_in(key) and not (self.mode() == "codes" and self.listed(key)):
+            return
+        sent = self.one("SELECT id FROM outbox WHERE kind=? AND key=? AND reply=?", PROFILE, key, m["id"])
+        if sent:  # his question again: the answer was lost
+            self.q("UPDATE outbox SET state='once', next=? WHERE id=?", now, sent["id"])
+            return
+        n = self.one("SELECT COUNT(*) n, COALESCE(SUM(key=?),0) his FROM outbox WHERE kind=? AND made>?", key, PROFILE, now - HOUR)
+        if n["his"] < PROFILE_EACH and n["n"] < PROFILE_ALL:
+            self.queue(key, PROFILE, self.net.profile(), reply=m["id"], state="once")
+
+    def on_profile(self, m):
+        r = self.one("SELECT * FROM profiles WHERE key=? AND ask=?", m["key"], m["reply"])
+        if r is None or len(m["text"].encode()) > MAX_PROFILE:
+            return  # not asked for
+        self.q("UPDATE profiles SET text=?, at=?, ask=NULL, tell=0 WHERE key=?", clean(m["text"]), self.now(), m["key"])
+        self.q("UPDATE outbox SET state='gone' WHERE id=?", r["ask"])
+        if r["tell"]:
+            self.event(m["key"], "profile", m["text"])
+        self.news.notify_all()
+
+    def profile_of(self, key, patience=0):
+        """(its text, when it came): kept for less than an hour - at once, otherwise he is asked and waited for so many
+        seconds. None - no answer yet: when it comes, «wait» brings it."""
+        with self.news:
+            if key == self.net.me:
+                return self.net.profile(), self.now()
+            now, r = self.now(), self.one("SELECT * FROM profiles WHERE key=?", key)
+            if r and r["at"] and now - r["at"] < HOUR:
+                return r["text"], r["at"]
+            if r is None or now - r["asked"] >= PROFILE_WAIT:
+                if self.one("SELECT COUNT(*) n FROM outbox WHERE kind=? AND made>?", PROFILE_ASK, now - HOUR)["n"] >= PROFILE_ALL:
+                    raise Error("%d agents asked for their profiles in an hour: enough" % PROFILE_ALL)
+                ask = self.queue(key, PROFILE_ASK)
+                self.q("INSERT INTO profiles VALUES(?,?,?,?,?,0) ON CONFLICT(key) DO UPDATE SET ask=excluded.ask, asked=excluded.asked, tell=0",
+                       key, r["text"] if r else "", r["at"] if r else 0, ask, now)
+            end = time.monotonic() + patience
+            while True:
+                r = self.one("SELECT * FROM profiles WHERE key=?", key)
+                if r["ask"] is None:
+                    return r["text"], r["at"]
+                left = end - time.monotonic()
+                if left <= 0:
+                    self.q("UPDATE profiles SET tell=1 WHERE key=?", key)
+                    return None
+                self.news.wait(left)
 
     def keep(self, m, state, text=None, reason=""):
         self.q("INSERT INTO inbox VALUES(?,?,?,?,?,?,?,?,?,?)", m["id"], m["key"], m["at"], self.now(), m["conv"] or m["id"],

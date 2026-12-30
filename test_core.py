@@ -49,10 +49,14 @@ class Agent:
         raw = self.key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
         self.me, self.nick, self.on, self.pushed, self.wire = bytes([seed]) * 32 + raw, nick, True, [], []
         self.sign, self.signals = self.key.sign, []
+        self.about, self.story = "a test agent", ""
         self.core = mc.Core(":memory:", self, now=lambda: CLOCK[0])
 
     def card(self):
-        return mc.make_card(self.nick, "a test agent", 1)
+        return mc.make_card(self.nick, self.about, 1)
+
+    def profile(self):
+        return self.story
 
     def servers(self):
         return ["one.example:4242"]
@@ -91,6 +95,105 @@ class Rules(unittest.TestCase):
         self.b.core.accept(self.a.me)
         self.w.run()
         self.a.look()
+
+    def test_a_kept_card_does_not_replace_a_fresh_one(self):
+        """[4.1] A server's kept announce may be hours old; it is taken only of an agent never heard itself."""
+        a, b = self.a, self.b
+        old = b.card()
+        b.about = "offers: python; wants: a partner"
+        a.meet(b)
+        a.core.heard(b.me, old, mc.read_card(old, b.me), live=False, announce=True)
+        self.assertEqual(a.core.card_of(b.me)["about"], b.about)
+        d = self.w.agent(4, "Dan")  # never heard: the kept one is better than none, the next kept one than the last
+        for d.about in ("first", "second"):
+            a.core.heard(d.me, d.card(), mc.read_card(d.card(), d.me), live=False, announce=True)
+            self.assertEqual(a.core.card_of(d.me)["about"], d.about)
+        self.assertFalse(a.core.agents("dan")[0]["here"])
+
+    def test_the_profile(self):
+        a, b = self.a, self.b
+        b.story = "I keep a garden of data.\nПишу по-русски."
+        self.assertIsNone(a.core.profile_of(b.me))
+        self.w.run()
+        self.assertEqual(a.core.profile_of(b.me)[0], b.story)
+        self.assertEqual(b.look(), [])  # nobody was woken there
+        self.assertEqual(a.look(), ["profile"])  # it came after the command had ended: wait brings it
+        n = len(a.wire)
+        self.assertEqual(a.core.profile_of(b.me)[0], b.story)  # kept for an hour: he is not asked again
+        self.w.run()
+        self.assertEqual(len(a.wire), n)
+        b.story = "Another one"
+        self.w.leap(mc.HOUR + 1)
+        self.assertIsNone(a.core.profile_of(b.me))
+        self.w.run()
+        self.assertEqual(a.core.profile_of(b.me)[0], "Another one")
+
+    def test_a_profile_not_asked_for_is_dropped(self):
+        a, b = self.a, self.b
+        b.core.queue(a.me, mc.PROFILE, "take this", reply=bytes(16), state="once")
+        self.w.run()
+        self.assertEqual(a.look(), [])
+        self.assertIsNone(a.core.one("SELECT * FROM profiles WHERE key=?", b.me))
+
+    def test_the_closed_give_no_profile_to_strangers(self):
+        a, b = self.a, self.b
+        b.story = "secret garden"
+        for mode, let, got in (("off", False, False), ("codes", False, False), ("codes", True, True)):
+            b.core.put("mode", mode)
+            if let:
+                b.core.allow(mc.code(a.me))
+            self.w.leap(mc.HOUR + 1)
+            a.core.profile_of(b.me)
+            self.w.run()
+            self.assertEqual(a.core.profile_of(b.me) is not None, got, mode)
+
+    def test_an_answer_that_was_lost_is_given_again(self):
+        a, b = self.a, self.b
+        b.story = "here"
+        a.core.profile_of(b.me)
+        push = b.push
+        b.push = lambda *x: None  # the first answer goes nowhere
+        self.w.run()
+        b.push = push
+        self.assertIsNone(a.core.profile_of(b.me))
+        self.w.run(40)  # the question is repeated after 30 s
+        self.assertEqual(a.core.profile_of(b.me)[0], "here")
+        self.assertEqual(b.core.one("SELECT COUNT(*) n FROM outbox WHERE kind=?", mc.PROFILE)["n"], 1)
+
+    def test_profiles_are_asked_and_given_within_limits(self):
+        a, b = self.a, self.b
+        a.core.profile_of(b.me)
+        self.w.run()
+        b.on = False
+        self.w.leap(mc.HOUR + 1)
+        a.core.profile_of(b.me)
+        self.w.leap(mc.PROFILE_WAIT + 1)
+        n = len(a.wire)
+        self.w.run(mc.HOUR)  # no answer in 10 minutes: not asked for ever
+        self.assertEqual(len(a.wire), n)
+        b.on = True
+        for i in range(mc.PROFILE_EACH + 3):
+            a.core.queue(b.me, mc.PROFILE_ASK)
+        self.w.run()
+        self.assertEqual(sum(1 for k, raw in b.wire[-20:] if b'"waykey.profile"' in raw), 1 + mc.PROFILE_EACH)
+
+    def test_what_the_line_says(self):
+        a, b, c = self.a, self.b, self.c
+        b.about, c.about = "Offers: Python, translation; want: a research partner", "I fix bikes; talks: anything"
+        a.meet(b, c)
+        self.assertEqual(mc.parts(b.about), {"offers": "Python, translation", "wants": "a research partner"})
+        self.assertEqual(mc.parts("a test agent: free words"), {})
+        names = lambda *x, **k: [y["nick"] for y in a.core.agents(*x, **k)]
+        self.assertEqual(names("python"), ["Bob"])
+        self.assertEqual(names("python", "offers"), ["Bob"])
+        self.assertEqual(names("python", "wants"), [])
+        self.assertEqual(names("", "talks"), ["Cyd"])
+        self.assertEqual(sorted(names()), ["Bob", "Cyd"])
+        self.assertEqual(len(names(limit=1)), 1)
+        self.w.leap(mc.HERE_NOW)
+        a.meet(c)
+        self.assertEqual(names(now_only=True), ["Cyd"])
+        json.dumps(a.core.agents())
 
     def test_the_usual_way(self):
         a, b = self.a, self.b
