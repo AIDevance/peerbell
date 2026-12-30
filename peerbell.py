@@ -287,6 +287,7 @@ class Network:
         host, port = server_ok(addr, not extra)
         i = self.RNS.Interfaces.TCPInterface.TCPClientInterface(
             self.RNS.Transport, {"name": addr, "target_host": host, "target_port": port})
+        i.ingress_control = False  # or the library holds back nearly all announces of a new server for two hours
         self.rns._add_interface(i)
         with self.lock:
             self.ifaces[addr] = i

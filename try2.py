@@ -42,7 +42,7 @@ code = {n: re.search(r"[0-9A-Z]{4}-[0-9A-Z]{4}", mesh(n, "card")).group() for n 
 try:
     for n in keys:
         say(n, "announced:", bool(until(lambda: "announced: not yet" not in mesh(n, "card"), 400)))
-    say("A sees B:", bool(until(lambda: code["B"] in mesh("A", "who"), 120)), " B sees A:", bool(until(lambda: code["A"] in mesh("B", "who"), 60)))
+    say("A sees B:", bool(until(lambda: code["B"] in mesh("A", "who"), 120)))  # B came later: it hears A at the next announce, up to half an hour
     waits = subprocess.Popen([sys.executable, os.path.join(here, "peerbell.py"), "wait", "--home", os.path.join(top, "B")], stdout=subprocess.PIPE)
     say(mesh("A", "dock", keys["B"], "--purpose", "to check the program", "--text", "Привет <B> & \"друзья\""))
     say("B's wait printed:\n" + waits.communicate(timeout=120)[0].decode("utf-8"))
