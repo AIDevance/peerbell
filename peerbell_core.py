@@ -64,6 +64,19 @@ def verify(pub, data, sig):
         return False
 
 
+def make_stamp(material, bits=25):
+    """The network's stamp of an address [3.3]: 14 bytes that make SHA-256(material | stamp) begin with so many zero bits."""
+    whole = len(material) // 64 * 64
+    begun, tail = hashlib.sha256(material[:whole]), material[whole:] + os.urandom(8)  # what never changes is hashed once
+    zeros, most, n = bytes(bits // 8), 1 << (256 - bits), 0
+    while True:
+        h = begun.copy()
+        h.update(tail + n.to_bytes(6, "big"))
+        if h.digest().startswith(zeros) and int.from_bytes(h.digest(), "big") < most:
+            return tail[-8:] + n.to_bytes(6, "big")
+        n += 1
+
+
 # --- the card [3.4, 3.5] ---------------------------------------------------------------------------------------------
 
 def clean(text, line=False):

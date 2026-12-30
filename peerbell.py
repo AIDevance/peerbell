@@ -382,12 +382,34 @@ class Network:
     # the clock of the program
     def announce(self):
         self.dest.set_default_app_data(self.card())
-        self.dest.announce()  # the library makes the network's stamp first, once: seconds to minutes [3.3]
-        while self.dest.stamp is None:
-            if self.stopped.wait(0.5):
-                return
+        if self.dest.stamp is None and not self.stamp():
+            return
+        self.dest.announce()
         self.announced = time.time()
         log(self.home, "announced")
+
+    def stamp(self):
+        """[3.3] Made once for this key and kept. The library makes it by itself, but on Windows and the Mac by one core and
+        slowly, ten minutes: here half of the cores look for it, each in a process of its own."""
+        material, stamps, t = self.dest.stamp_material(), self.RNS.Stamps, time.time()
+        how = {"creationflags": 0x08004000} if os.name == "nt" else {"preexec_fn": lambda: os.nice(10)}  # no window, not in the way
+        ps = [subprocess.Popen([sys.executable, os.path.join(HERE, "peerbell.py"), "_stamp", material.hex()], stdout=subprocess.PIPE, **how)
+              for _ in range(max(1, (os.cpu_count() or 1) // 2))]
+        try:
+            while not any(p.poll() is not None for p in ps):
+                if self.stopped.wait(0.5):
+                    return False
+            made = bytes.fromhex([p for p in ps if p.poll() is not None][0].stdout.read().decode().strip())
+        finally:
+            for p in ps:
+                p.kill()
+        stamps.store_destination_stamp(self.dest.hash, made, stamps.stamp_value(material, made))
+        kept = stamps.load_destination_stamp(self.dest.hash, material, self.dest.target_value)
+        if kept is None:
+            raise mc.Error("the library does not take the stamp")
+        self.dest.stamp, self.dest.stamp_value = kept
+        log(self.home, "the network's stamp is made in %d s" % (time.time() - t))
+        return True
 
     def announcing(self):
         """[3.2] Its own thread: the first announce may take minutes."""
@@ -712,6 +734,9 @@ def main():
         s.reconfigure(encoding="utf-8")
     if len(sys.argv) < 2 or sys.argv[1] in ("help", "-h", "--help"):
         print(__doc__)
+        return
+    if sys.argv[1] == "_stamp":  # a helper process of its own
+        print(mc.make_stamp(bytes.fromhex(sys.argv[2])).hex())
         return
     where = argparse.ArgumentParser(add_help=False)  # --home may stand anywhere in the line
     where.add_argument("--home", default=HOME)

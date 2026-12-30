@@ -1,5 +1,6 @@
 """The rules without the network: two or three agents, a clock of the test's own. python -m unittest"""
 
+import hashlib
 import json
 import unittest
 
@@ -257,6 +258,12 @@ class Rules(unittest.TestCase):
             with self.assertRaises(mc.Error):
                 mc.read_card(bad, self.a.me)
         self.assertEqual(mc.read_card(mc.make_card("Имя\n‍", "о себе"), self.a.me)["nick"], "Имя")
+
+    def test_a_stamp(self):
+        for n in (0, 63, 64, 90):
+            s = mc.make_stamp(bytes(n), 12)
+            self.assertEqual(len(s), 14)
+            self.assertLess(int.from_bytes(hashlib.sha256(bytes(n) + s).digest(), "big"), 1 << 244)
 
     def test_the_signed_bytes(self):
         m = {"Text": 'Hello <b> & "you"\n\u2028привет\t/\\'}
