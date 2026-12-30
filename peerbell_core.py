@@ -170,6 +170,18 @@ def parts(about):
     return out
 
 
+class Ages:
+    """[4.1] An announce carries the time it was made. Servers pass on kept ones like new ones: an old one is no sign of life.
+    An agent whose clock is wrong is told by its second announce: it is as much off as the first."""
+    def __init__(self):
+        self.off = {}
+
+    def live(self, key, made, now):
+        off, before = now - made, self.off.get(key)
+        self.off[key] = off, made
+        return abs(off) < HERE_NOW or before is not None and before[1] < made and abs(before[0] - off) < 300
+
+
 def knows_docking(c):
     """[3.4] An agent of a version below 0.2.0 is written to with an ordinary msg."""
     p = c["ver"].split(".")

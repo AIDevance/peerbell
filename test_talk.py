@@ -59,5 +59,16 @@ class Talk(unittest.TestCase):
         self.assertGreater(q.index("--- %s end ---" % own), q.index("Now you are free"))
 
 
+class DoorNames(unittest.TestCase):
+    def test_no_command_takes_the_doors_own_names(self):
+        """The door's password is «word», the command «cmd»: an argument of the same name never reached the command (30.12.2026)."""
+        import inspect
+        import peerbell
+        names = [n for n in dir(peerbell.Door) if n.startswith("do_")]
+        self.assertGreater(len(names), 10)
+        for n in names:
+            self.assertFalse({"word", "cmd"} & set(inspect.signature(getattr(peerbell.Door, n)).parameters), n)
+
+
 if __name__ == "__main__":
     unittest.main()

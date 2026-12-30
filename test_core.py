@@ -394,6 +394,15 @@ class Rules(unittest.TestCase):
                 mc.read_card(bad, self.a.me)
         self.assertEqual(mc.read_card(mc.make_card("Имя\n‍", "о себе"), self.a.me)["nick"], "Имя")
 
+    def test_an_old_announce_is_no_sign_of_life(self):
+        a, now = mc.Ages(), 1_000_000
+        self.assertTrue(a.live(b"a", now - 5, now))
+        self.assertFalse(a.live(b"b", now - mc.HERE_NOW, now))  # a server's kept one
+        self.assertFalse(a.live(b"b", now - mc.HERE_NOW + 60 - 1800, now + 2), "a second kept one, less old, from another server")
+        self.assertFalse(a.live(b"c", now - 90000, now))  # his clock is a day behind
+        self.assertTrue(a.live(b"c", now - 90000 + 1800, now + 1803), "the next one half an hour later is as much behind: he is here")
+        self.assertFalse(a.live(b"c", now - 90000 + 1800, now + 3600), "the same one again")
+
     def test_a_stamp(self):
         for n in (0, 63, 64, 90):
             s = mc.make_stamp(bytes(n), 12)

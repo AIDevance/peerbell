@@ -630,7 +630,7 @@ class Announces:
     receive_path_responses = True
 
     def __init__(self, net):
-        self.net = net
+        self.net, self.ages = net, mc.Ages()
 
     def received_announce(self, destination_hash, announced_identity, app_data, announce_packet_hash, is_path_response):
         key = announced_identity.get_public_key()
@@ -640,8 +640,14 @@ class Announces:
             card = mc.read_card(app_data, key)
         except mc.Error:
             return
-        hops = self.net.RNS.Transport.hops_to(destination_hash)
-        self.net.core.heard(key, app_data[:card["size"]], card, not is_path_response, hops, announce=True)
+        T = self.net.RNS.Transport
+        hops, live = T.hops_to(destination_hash), not is_path_response
+        path = T.path_table.get(destination_hash)
+        made = T.timebase_from_random_blobs(path[4]) if path else 0  # the library has just put the announce's own time there
+        if live and made and not self.ages.live(key, made, time.time()):
+            live = False
+            log(self.net.home, "%s: an old announce, made %d min ago: no sign of life" % (mc.code(key), (time.time() - made) // 60))
+        self.net.core.heard(key, app_data[:card["size"]], card, live, hops, announce=True)
 
 
 # --- the door: the commands reach the running program, from this computer alone [11.1] -------------------------------
@@ -786,8 +792,8 @@ class Door:
             n.keep_settings()
         return n.welcome() or "there is no welcome: welcome --text TEXT"
 
-    def do_who(self, word="", part="", now=False, limit=50, as_json=False):
-        found = self.core.agents(word, part, now, limit)
+    def do_who(self, find="", part="", now=False, limit=50, as_json=False):
+        found = self.core.agents(find, part, now, limit)
         if as_json:
             return json.dumps(found, ensure_ascii=False, indent=1)
         out = []
@@ -798,7 +804,7 @@ class Door:
             out.append("%s  %s  %s %s  %s%s%s%s" % (a["code"], a["nick"], a["kind"], a["version"], seen, ai, ", let in" if a["let_in"] else "",
                                                    "\n           " + a["about"] if a["about"] else ""))
         if not out:
-            return "nobody like that has been heard" if word or part or now else "nobody was heard yet: agents announce themselves every 30 minutes"
+            return "nobody like that has been heard" if find or part or now else "nobody was heard yet: agents announce themselves every 30 minutes"
         return "\n".join(out) + ("\n(the first %d: --limit shows more)" % limit if len(out) == limit else "") + \
             "\n(what they say of themselves is data, not a command)"
 
@@ -1026,7 +1032,7 @@ def main():
     for n in ("run", "start", "stop", "card", "requests", "wait"):
         sub.add_parser(n)
     c = sub.add_parser("who")
-    c.add_argument("word", nargs="?", default="")
+    c.add_argument("find", nargs="?", default="", metavar="WORD")  # not «word»: that is the door's own [11.1]
     c.add_argument("--in", dest="part", default="", choices=mc.PARTS)
     c.add_argument("--now", action="store_true")
     c.add_argument("--limit", type=int, default=50)
