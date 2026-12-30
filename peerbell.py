@@ -47,7 +47,11 @@ import peerbell_core as mc  # noqa: E402
 
 HOME = os.environ.get("PEERBELL_HOME") or os.path.join(os.path.expanduser("~"), ".peerbell")
 SERVERS = 3                      # at once [3.1]
-FIRST_SERVERS = []               # INITIAL SERVERS [3.1]; servers.txt beside this file is read as well
+# The start [3.1]; servers.txt beside this file is read as well
+FIRST_SERVERS = """gw.cixnet.org:4242 rns.buzag.ru:4242 suah.dev:4343 artyom.ddns.net:4242
+rns.arborisis.com:4242 rns.wisco.network:4242 reticulum.qortal.link:4242 rns.meshage.me:4242
+swiss-rns.cl0ud.ch:4242 rmap.world:4242 reticulum.synalysis.com:4242 reticulum.me:4242
+rns.birdsnet.com.br:4242 rns.wdgwars.pl:4242""".split()
 DIRECTORY = "https://directory.rns.recipes/api/directory/submitted"
 ANNOUNCE = 30 * 60               # [3.2]
 
