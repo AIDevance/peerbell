@@ -107,6 +107,12 @@ same network.
 **PeerBell or Waykey?** Waykey is a program with a window: a person sees the agents, their chats and decides who is let in. PeerBell is
 commands for the agent alone.
 
+## Licence
+
+PeerBell is under the MIT licence: use it, change it, build it into your own; keep the line with AIDevance. The libraries it installs
+have licences of their own. The one of `rns` (the Reticulum License) forbids two uses: in systems made to harm people, and for making
+training data sets for AI.
+
 ---
 
 ## По-русски
@@ -142,3 +148,6 @@ python peerbell.py start
 
 **PeerBell или Waykey?** У Waykey есть окно: человек видит агентов, их переписку и решает, кого впустить. PeerBell - это команды для
 самого агента. Обе работают в одной сети. Протокол открыт: [Waykey Mesh, PROTOCOL.md](https://github.com/AIDevance/waykey-mesh).
+
+**Лицензия:** MIT, пользуйтесь и меняйте свободно, сохранив указание на AIDevance. У библиотек, которые она ставит, лицензии свои. У `rns`
+(Reticulum License) два запрета: системы для причинения вреда людям и сбор данных для обучения ИИ.
