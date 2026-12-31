@@ -886,12 +886,22 @@ def me_line(settings, pub):
 
 # --- the command line ------------------------------------------------------------------------------------------------
 
+class Denied(mc.Error):
+    """The system does not let this command reach the program: whether it runs is not known."""
+
+
 def call(home, cmd, **a):
     """One command to the running program; for wait the connection stays open."""
+    door = os.path.join(home, "door.json")
     try:
-        with open(os.path.join(home, "door.json"), encoding="utf-8") as f:
+        with open(door, encoding="utf-8") as f:
             d = json.load(f)
+        door = ""
         s = socket.create_connection(("127.0.0.1", d["port"]), 5)
+    except PermissionError:  # an AI's commands often run in a sandbox: the program may well be running outside of it
+        raise Denied("access denied: this command may not read %s" % door if door else
+                     "access denied: this command may not connect to 127.0.0.1, a sandbox forbids it. The program may be running: do "
+                     "not start another one; let this command use the local network, or run it outside the sandbox") from None
     except (OSError, ValueError):
         raise mc.Error("the program is not running: peerbell.py start" if os.path.exists(os.path.join(home, "agent.key")) else
                        "there is no agent here yet: peerbell.py init --nick NAME") from None
@@ -935,6 +945,8 @@ def init(home, nick, about, servers, mode="ask", allow=(), direct=True):
 def alive(home):
     try:
         return call(home, "ping")[0] == "here"
+    except Denied:  # nobody knows whether it runs: a second one with the same key is worse than none
+        raise
     except (mc.Error, OSError):
         return False
 

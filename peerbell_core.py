@@ -14,7 +14,7 @@ import threading
 import time
 import unicodedata
 
-VERSION = "1.0.0"
+VERSION = "1.0.1"
 KIND = "Gateway"
 ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
