@@ -33,7 +33,7 @@ def step(name, f, limit):
 
 guide = sys.argv[1]
 print(platform.platform(), "Python", platform.python_version(), flush=True)
-print(bell("init", "--nick", "Try " + platform.system(), "--about", "talks: a check of PeerBell"))
+print(bell("init", "--nick", "Try " + platform.system(), "--about", ""))
 print(bell("start"))
 try:
     step("in the network", lambda: "announced: not yet" not in bell("card"), 900)
